@@ -113,7 +113,7 @@ test('交班表按服务日输出汇总，格式和受影响处理与 JSON 一�
   const download = await get('/api/handoff/export?day=' + date);
   assert.equal(download.headers.get('content-disposition'), 'attachment; filename="campus-2026-12-09.tsv"');
   const text = await download.text();
-  assert.match(text, /2026-12-09\t北苑洗衣间\t17:00\t停机\t0\t1\t0\t0/);
+  assert.match(text, /2026-12-09\t北苑洗衣间\t17:00\t停机\t0\t1\t0\t0\t0\t0/);
   assert.match(text, /^M1\t17:00–17:45\t停机中\t1\t1\t0\t0\t0$/m);
   assert.doesNotMatch(text, /林青|\bT1\b/);
   const next = await checkStatus(await get('/api/handoff?day=2026-12-10'), 200);
@@ -160,4 +160,95 @@ test('构建破损在启动阶段被发现，不发布错误的资源正文', as
   const receipts = manifest.builds.split.find(item => item.facade === 'receipts.js');
   await writeFile(join(assetPath, 'split', receipts.name), 'export {};');
   await assert.rejects(openCampusAssets(assetPath), /资源清单与文件不符/);
+});
+
+test('候补邀请经 HTTP 保留名额、可重复确认并拒绝晚到确认', async t => {
+  const { get, post } = await launch(t);
+  const slot = { room: 'commons', day: date, start: '17:00' };
+  const first = await checkStatus(await post('/api/residents/lin/book', { ...slot, request: 'wait-http-lin' }), 201);
+  await checkStatus(await post('/api/residents/he/book', { ...slot, request: 'wait-http-he' }), 201);
+  const joined = await checkStatus(await post('/api/residents/xue/wait', { ...slot, request: 'wait-http-join' }), 201);
+  assert.equal(joined.entry.position, 1);
+  const mine = '/api/residents/xue/';
+  const view = await checkStatus(await get(mine + 'availability?day=' + date), 200);
+  assert.equal(view.rooms[2].slots[0].free, 0);
+  assert.equal(view.rooms[2].slots[0].waiting, 1);
+  assert.deepEqual(view.waitlist.map(entry => [entry.id, entry.status, entry.position]), [['W1', 'waiting', 1]]);
+  assert.equal((await checkStatus(await get(mine + 'tickets'), 200)).length, 0);
+  await checkStatus(await post('/api/residents/lin/cancel/' + first.ticket.id, {
+    revision: 1, request: 'wait-http-cancel',
+  }), 200);
+  const invited = await checkStatus(await get(mine + 'waitlist'), 200);
+  assert.equal(invited[0].status, 'invited');
+  assert.ok(invited[0].remainingMs > 0);
+  const walkIn = await checkStatus(await post('/api/residents/yu/book', { ...slot, request: 'wait-http-walkin' }), 409);
+  assert.equal(walkIn.code, 'full');
+  const confirmed = await checkStatus(await post(mine + 'confirm/W1', { request: 'wait-http-confirm' }), 200);
+  assert.equal(confirmed.ticket.id, 'T3');
+  assert.equal(confirmed.ticket.status, 'booked');
+  const repeat = await checkStatus(await post(mine + 'confirm/W1', { request: 'wait-http-repeat' }), 200);
+  assert.equal(repeat.alreadyConfirmed, true);
+  assert.equal(repeat.ticket.id, 'T3');
+  assert.equal((await checkStatus(await get(mine + 'tickets'), 200)).length, 1);
+  const ticket = await checkStatus(await get(mine + 'tickets/T3'), 200);
+  assert.equal(ticket.wait.status, 'confirmed');
+  assert.equal((await checkStatus(await post(mine + 'book', {
+    ...slot, request: 'wait-http-second',
+  }), 409)).code, 'daily-limit');
+  const listed = await checkStatus(await get(mine + 'waitlist'), 200);
+  assert.deepEqual(listed.map(entry => [entry.id, entry.status, entry.ticketId]), [['W1', 'confirmed', 'T3']]);
+});
+
+test('获邀人在别处预约后名额顺延，旧链接不能确认', async t => {
+  const { get, post } = await launch(t);
+  const day2 = '2026-12-10';
+  const slot = { room: 'commons', day: day2, start: '17:00' };
+  const lin = await checkStatus(await post('/api/residents/lin/book', { ...slot, request: 'wait2-lin' }), 201);
+  await checkStatus(await post('/api/residents/he/book', { ...slot, request: 'wait2-he' }), 201);
+  await checkStatus(await post('/api/residents/xue/wait', { ...slot, request: 'wait2-xue' }), 201);
+  await checkStatus(await post('/api/residents/yu/wait', { ...slot, request: 'wait2-yu' }), 201);
+  await checkStatus(await post('/api/residents/lin/cancel/' + lin.ticket.id, {
+    revision: 1, request: 'wait2-cancel',
+  }), 200);
+  const invited = await checkStatus(await get('/api/residents/xue/waitlist'), 200);
+  assert.deepEqual(invited.map(entry => entry.status), ['invited']);
+  const elsewhere = await checkStatus(await post('/api/residents/xue/book', {
+    room: 'north', day: day2, start: '18:00', request: 'wait2-elsewhere',
+  }), 201);
+  const released = await checkStatus(await get('/api/residents/xue/waitlist'), 200);
+  assert.deepEqual(released.map(entry => [entry.status, entry.reason]), [['released', 'booked-elsewhere']]);
+  const promoted = await checkStatus(await get('/api/residents/yu/waitlist'), 200);
+  assert.deepEqual(promoted.map(entry => [entry.status, entry.remainingMs > 0]), [['invited', true]]);
+  assert.equal((await checkStatus(await post('/api/residents/xue/confirm/W1', {
+    request: 'wait2-stale',
+  }), 409)).code, 'wait-closed');
+  const yuTicket = await checkStatus(await post('/api/residents/yu/confirm/W2', { request: 'wait2-yu-confirm' }), 200);
+  assert.equal(yuTicket.ticket.id, 'T4');
+  assert.equal(yuTicket.ticket.day, day2);
+  assert.equal(yuTicket.ticket.start, '17:00');
+  assert.equal((await checkStatus(await get('/api/residents/xue/availability?day=' + day2), 200)).rooms[2].slots[0].free, 0);
+  assert.equal((await checkStatus(await get('/api/handoff?day=' + day2), 200)).waitlist.confirmed, 1);
+});
+
+test('候补接口拒绝错误方法、越权身份与不合规参数', async t => {
+  const { get, post } = await launch(t);
+  const slot = { room: 'commons', day: date, start: '17:00' };
+  assert.equal((await checkStatus(await get('/api/residents/lin/waitlist'), 200)).length, 0);
+  assert.equal((await checkStatus(await get(endpoint + 'wait'), 405)).code, 'method');
+  assert.equal((await checkStatus(await post(endpoint + 'wait', { room: 'north', day: date, start: '17:00', request: 'short' }), 400)).code, 'submission');
+  await post('/api/residents/lin/book', { ...slot, request: 'limit-lin' });
+  await post('/api/residents/he/book', { ...slot, request: 'limit-he' });
+  assert.equal((await checkStatus(await post('/api/residents/xue/wait', { ...slot, request: 'limit-xue' }), 201)).entry.id, 'W1');
+  assert.equal((await checkStatus(await post('/api/residents/xue/wait', { ...slot, room: 'north', start: '18:00', request: 'limit-xue2' }), 409)).code, 'waitlist-limit');
+  assert.equal((await checkStatus(await post('/api/residents/yu/wait', { room: 'north', day: date, start: '17:00', request: 'limit-yu' }), 403)).code, 'access');
+  assert.equal((await checkStatus(await post('/api/residents/lin/wait', {
+    room: 'commons', day: date, start: '20:00', request: 'limit-lin2',
+  }), 409)).code, 'daily-limit');
+  assert.equal((await checkStatus(await post('/api/residents/yu/wait', {
+    room: 'commons', day: date, start: '20:00', request: 'limit-yu2',
+  }), 409)).code, 'waitlist-open');
+  assert.equal((await checkStatus(await post('/api/residents/yu/wait', {
+    ...slot, request: 'limit-yu3',
+  }), 201)).entry.position, 2);
+  assert.equal((await checkStatus(await post('/api/residents/he/leave/W1', { request: 'limit-he-leave' }), 404)).code, 'wait');
 });

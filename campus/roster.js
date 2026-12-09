@@ -19,6 +19,7 @@ export const policy = Object.freeze({
     { start: '20:00', end: '20:45' },
   ].map(Object.freeze)),
   dailyLimit: 1,
+  inviteSeconds: 90,
   maxServiceDates: 14,
 });
 

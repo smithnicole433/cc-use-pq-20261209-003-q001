@@ -4,10 +4,8 @@ const roomName = (context, id) => context.rooms.find(room => room.id === id)?.la
 
 function closeStop(context, stop, output) {
   const note = el('input', { 'aria-label': '恢复说明 ' + stop.id, maxlength: 160, placeholder: '恢复说明' });
-  let token = crypto.randomUUID();
-  note.addEventListener('input', () => { token = crypto.randomUUID(); });
   const close = button('恢复 ' + stop.id, () => withButton(close, async () => {
-    await context.api.reopen(stop.id, note.value, token);
+    await context.api.reopen(stop.id, note.value);
     if (!context.active()) return;
     context.changed();
     await show(context, '洗衣间已恢复。受影响预约仍可办理改约。');
@@ -33,7 +31,6 @@ async function show(context, feedback = '') {
   const times = el('fieldset', null);
   const note = el('input', { id: 'maintenance-note', maxlength: 160, placeholder: '例如因检修暂停' });
   const output = el('div', { 'aria-live': 'polite' }, feedback ? banner(feedback) : null);
-  let token = crypto.randomUUID();
 
   function refreshChoices() {
     const info = inventory.rooms.find(info => info.id === room.value);
@@ -48,16 +45,13 @@ async function show(context, feedback = '') {
   const submit = button('发布停机', () => withButton(submit, async () => {
     const result = await context.api.stop({
       room: room.value, day: context.day, starts: selected(times), reason: note.value,
-    }, token);
+    });
     if (!context.active()) return;
     context.changed();
     await show(context, '已发布 ' + result.stop.id + '，影响 ' + result.stop.affected.length + ' 张预约票');
   }, output), 'primary');
 
   room.addEventListener('change', refreshChoices);
-  for (const element of [note, room, times]) {
-    element.addEventListener('input', () => { token = crypto.randomUUID(); });
-  }
   refreshChoices();
   context.panel.replaceChildren(
     heading('洗衣间运营', context.day + ' · 演示操作入口'),

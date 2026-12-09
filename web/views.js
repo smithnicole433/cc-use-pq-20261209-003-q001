@@ -2,37 +2,53 @@ import { rooms, students } from '../campus/roster.js';
 
 const htmlCharacters = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escape = text => String(text).replace(/[&<>"']/g, character => htmlCharacters[character]);
-
-function option(value, label, selected) {
-  return `<option value="${escape(value)}"${value === selected ? ' selected' : ''}>${escape(label)}</option>`;
-}
+const options = (items, chosen) => items.map(([value, label]) => `<option value="${escape(value)}"${value === chosen ? ' selected' : ''}>${escape(label)}</option>`).join('');
 
 function statusOf(slot) {
   if (slot.expired) return '已开始';
   if (slot.stopped) return '停机';
-  return slot.free ? '余 ' + slot.free + ' 台' : '已约满';
+  if (slot.free) return '余 ' + slot.free + ' 台';
+  return slot.waiting ? '已约满 · 候补 ' + slot.waiting + ' 人' : '已约满';
 }
 
-function slotHtml(slot, room, day) {
-  const enabled = room.eligible && slot.free > 0;
+function waitOf(data, room, slot) {
+  return data.waitlist?.find(entry => entry.room === room.id && entry.start === slot.start &&
+    ['waiting', 'invited'].includes(entry.status));
+}
+
+function actionHtml(slot, room, day, wait) {
+  const where = `data-room="${escape(room.id)}" data-day="${escape(day)}" data-start="${escape(slot.start)}"`;
+  const tip = `aria-label="预约${escape(room.name)} ${escape(slot.start)}"`;
+  const button = (marker, label, locked = '') =>
+    `<button type="button" ${where}${marker} ${tip}${locked}>${escape(label)}</button>`;
+  if (!room.eligible) return button('', '预约', ' disabled');
+  if (wait) {
+    const label = wait.status === 'invited' ? '确认候补' : '候补第 ' + wait.position + ' 位';
+    return button(` data-entry="${escape(wait.id)}"`, label);
+  }
+  if (slot.free > 0) return button(' data-book', '预约');
+  if (slot.expired || slot.stopped) return button('', '候补', ' disabled');
+  return button(' data-wait', '候补');
+}
+
+function slotHtml(slot, room, day, wait) {
   return `<li class="slot">
     <span>${escape(slot.start)}–${escape(slot.end)}</span>
     <span class="slot-status">${statusOf(slot)}</span>
-    <button type="button" data-book data-room="${escape(room.id)}" data-day="${escape(day)}" data-start="${escape(slot.start)}"
-      aria-label="预约${escape(room.name)} ${escape(slot.start)}"${enabled ? '' : ' disabled'}>预约</button>
+    ${actionHtml(slot, room, day, wait)}
   </li>`;
 }
 
-function roomHtml(room, day) {
+function roomHtml(room, day, data) {
   return `<article class="room" data-place="${escape(room.id)}">
     <header><h2>${escape(room.name)}</h2><p>${escape(room.access)} · ${room.machines} 台
     ${room.eligible ? '' : ' · 当前宿舍不可预约'}</p></header>
-    <ol class="slots">${room.slots.map(slot => slotHtml(slot, room, day)).join('')}</ol>
+    <ol class="slots">${room.slots.map(slot => slotHtml(slot, room, day, waitOf(data, room, slot))).join('')}</ol>
   </article>`;
 }
 
 export function composeDirectory(data) {
-  return data.rooms.map(room => roomHtml(room, data.day)).join('');
+  return data.rooms.map(room => roomHtml(room, data.day, data)).join('');
 }
 
 export function document({ data, dates, mode }) {
@@ -53,6 +69,7 @@ export function document({ data, dates, mode }) {
     <a href="/?${escape(home)}" class="brand">宿舍洗衣预约台</a>
     <nav aria-label="服务">
       <a href="${escape(makeLink('availability'))}" data-section="availability" aria-current="page">查余位</a>
+      <a href="${escape(makeLink('wait'))}" data-section="wait">我的候补</a>
       <a href="${escape(makeLink('tickets'))}" data-section="tickets">预约票</a>
       <a href="${escape(makeLink('staff'))}" data-section="staff">运营</a>
     </nav>
@@ -62,9 +79,9 @@ export function document({ data, dates, mode }) {
   <form method="get" action="/" id="parameters">
     <input name="delivery" type="hidden" value="${escape(mode)}">
     <label>演示身份 <select name="person" id="person">
-      ${students.map(person => option(person.id, person.name, data.student.id)).join('')}
+      ${options(students.map(person => [person.id, person.name]), data.student.id)}
     </select></label>
-    <label>服务日 <select name="day" id="day">${dates.map(day => option(day, day, data.day)).join('')}</select></label>
+    <label>服务日 <select name="day" id="day">${options(dates.map(day => [day, day]), data.day)}</select></label>
     <button type="submit">查看</button>
   </form>
   <p id="page-message" class="feedback" role="status"></p>

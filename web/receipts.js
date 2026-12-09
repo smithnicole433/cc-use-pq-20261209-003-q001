@@ -16,7 +16,6 @@ function historyPanel(context, ticket) {
 }
 
 function cancelPanel(context, item, output) {
-  const token = crypto.randomUUID();
   const toggle = button('取消预约', () => {
     const leave = button('保留预约', () => {
       confirmation.hidden = true;
@@ -25,7 +24,7 @@ function cancelPanel(context, item, output) {
     });
     const confirm = button('确认取消', () => withButton(confirm, async () => {
       try {
-        await context.api.cancel(item.id, item.revision, token);
+        await context.api.cancel(item.id, item.revision);
         if (!context.active()) return;
         context.changed();
         await showTicket(context, item.id, '预约已取消');
@@ -50,13 +49,11 @@ function movePanel(context, item, options, output) {
     label: position(context, option) + ' · 余 ' + option.free + ' 台',
   }));
   const select = choose('替代时段', optionsForUser);
-  let token = crypto.randomUUID();
-  select.addEventListener('change', () => { token = crypto.randomUUID(); });
   const save = button('确认改约', () => withButton(save, async () => {
     const selected = options[Number(select.value)];
     const { room, day, start } = selected;
     try {
-      await context.api.move(item.id, item.revision, { room, day, start }, token);
+      await context.api.move(item.id, item.revision, { room, day, start });
       if (!context.active()) return;
       context.changed();
       await showTicket(context, item.id, '改约成功');
@@ -68,8 +65,20 @@ function movePanel(context, item, options, output) {
   return el('div', { class: 'actions' }, field('替代时段', select), save);
 }
 
+const waitLabels = {
+  waiting: '候补中', invited: '候补已获邀请', confirmed: '候补已确认并生成这张预约票',
+  expired: '候补邀请已超时', released: '候补邀请已退回', left: '已退出候补',
+};
+
+function waitPanel(wait) {
+  if (!wait) return null;
+  const lines = [banner('候补 ' + wait.id + ' · ' + waitLabels[wait.status])];
+  if (wait.status === 'confirmed') lines.push(el('p', null, '这张预约票来自候补确认，重复提交不会生成第二张票。'));
+  return el('div', { class: 'wait-facts' }, lines);
+}
+
 async function showTicket(context, id, info = '') {
-  const { ticket, alternatives } = await context.api.ticket(id);
+  const { ticket, alternatives, wait } = await context.api.ticket(id);
   if (!context.active()) return;
   const result = el('div', { 'aria-live': 'polite' }, info ? banner(info) : null);
   const tools = el('div', { class: 'actions' });
@@ -78,6 +87,7 @@ async function showTicket(context, id, info = '') {
   context.panel.replaceChildren(
     heading('预约票 ' + ticket.id, position(context, ticket)),
     banner(states[ticket.status] + ' · v' + ticket.revision),
+    waitPanel(wait),
     button('返回预约票列表', () => context.go('tickets')),
     tools, result, el('h2', null, '办理记录'), historyPanel(context, ticket),
   );

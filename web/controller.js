@@ -52,6 +52,8 @@ function parameter(url, key, fallback) {
   return values[0] ?? fallback;
 }
 
+const studentRoutes = /^\/api\/residents\/([a-z]+)\/([a-z]+)(?:\/(W?T?\d+))?$/;
+
 async function studentResource(desk, request, response, url, person, name, target) {
   studentOf(person);
   if (name === 'availability') {
@@ -62,10 +64,17 @@ async function studentResource(desk, request, response, url, person, name, targe
     method(request, response, 'GET');
     return sendJson(response, 200, target ? desk.ticket(person, target) : desk.tickets(person));
   }
-  if (['book', 'move', 'cancel'].includes(name) && Boolean(target) === (name !== 'book')) {
+  if (name === 'waitlist') {
+    method(request, response, 'GET');
+    return sendJson(response, 200, desk.waitlist(person));
+  }
+  const requiresTarget = ['move', 'cancel', 'confirm', 'leave'].includes(name);
+  const allowed = ['book', 'wait', 'move', 'cancel', 'confirm', 'leave'].includes(name);
+  if (allowed && Boolean(target) === requiresTarget) {
     method(request, response, 'POST');
     const change = await desk.submit(person, await body(request), name, target);
-    return sendJson(response, name === 'book' && !change.replayed ? 201 : 200, change);
+    const created = ['book', 'wait'].includes(name) && !change.replayed;
+    return sendJson(response, created ? 201 : 200, change);
   }
   throw unknown('route', '此页面不存在');
 }
@@ -105,7 +114,7 @@ export async function createCampusServer(desk, assets, logger = console) {
         const current = request.headers['if-none-match'] === asset.tag;
         return respond(response, current ? 304 : 200, current ? '' : asset.contents, 'text/javascript', headers);
       }
-      const student = url.pathname.match(/^\/api\/residents\/([a-z]+)\/([a-z]+)(?:\/(T\d+))?$/);
+      const student = url.pathname.match(studentRoutes);
       if (student) return await studentResource(desk, request, response, url, ...student.slice(1));
       if (url.pathname === '/api/handoff' || url.pathname === '/api/handoff/export') {
         method(request, response, 'GET');

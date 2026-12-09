@@ -96,3 +96,14 @@ th { background: #f1f4ee; white-space: nowrap; }
   .top-inner, .layout { padding: .85rem; }
   .slot { grid-template-columns: 1fr 3.25em auto; }
 }
+
+.wait-facts { margin: .55rem 0; }
+.wait-facts p { display: flex; flex-wrap: wrap; gap: .4rem; color: var(--ink-soft); }
+.countdown {
+  font-variant-numeric: tabular-nums;
+  color: #842e24;
+  background: #fae9e3;
+  border-radius: .3rem;
+  padding: 0 .35rem;
+}
+.wait-log { margin: .4rem 0; padding-left: 1.1rem; color: var(--ink-soft); font-size: .9rem; }

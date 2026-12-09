@@ -2,6 +2,9 @@ import { canEnter, policy, roomOf, studentOf } from '../campus/roster.js';
 
 const statuses = new Set(['booked', 'displaced', 'cancelled']);
 const actions = new Set(['book', 'move', 'stop', 'cancel']);
+const waitTypes = new Set(['join', 'invite', 'expire', 'release', 'withdraw', 'confirm', 'pause']);
+const waitStatus = { join: 'waiting', invite: 'invited', expire: 'expired', release: 'released',
+  withdraw: 'left', confirm: 'confirmed', pause: 'waiting' };
 const positions = value => value && typeof value.room === 'string' &&
   /^\d{4}-\d{2}-\d{2}$/.test(value.day) && policy.slots.some(slot => slot.start === value.start);
 const indexOf = (id, prefix) => Number(id.slice(prefix.length));
@@ -120,6 +123,66 @@ export function verifyState(state) {
       if (!ticket?.history.some(event => event.type === 'stop' && event.stop === stop.id)) {
         fail('停机单有未对应的受影响预约');
       }
+    }
+  }
+  auditWaitlist(state, tickets);
+}
+
+function auditWaitlist(state, tickets) {
+  const entries = new Map();
+  const held = new Map();
+  const studentDay = new Set();
+  for (const entry of state.waitlist) {
+    if (!/^W[1-9]\d*$/.test(entry.id) || indexOf(entry.id, 'W') >= state.nextWait ||
+        !positions(entry) || !Array.isArray(entry.events) || !entry.events.length ||
+        entry.events[0].type !== 'join' || !waitStatus[entry.events[0].type] ||
+        entry.status !== waitStatus[entry.events.at(-1).type]) {
+      fail('候补记录不完整');
+    }
+    if (entries.has(entry.id)) fail('候补编号重复或倒退');
+    entries.set(entry.id, entry);
+    let status;
+    for (const [index, event] of entry.events.entries()) {
+      if (!waitTypes.has(event.type) || typeof event.time !== 'string' ||
+          !Number.isFinite(Date.parse(event.time))) fail('候补记录顺序无效');
+      if (event.type === 'join') {
+        if (index !== 0 || !positions(event.at)) fail('候补加入记录无效');
+        status = 'waiting';
+        continue;
+      }
+      if (status !== 'waiting' && status !== 'invited') fail('已办结候补仍有后续记录');
+      if (event.type === 'invite') {
+        if (status !== 'waiting' || !Number.isFinite(Date.parse(event.expiresAt)) ||
+            Date.parse(event.expiresAt) <= Date.parse(event.time)) fail('候补邀请时间无效');
+        status = 'invited';
+      } else if (event.type === 'pause') {
+        if (status !== 'invited') fail('候补暂停没有对应邀请');
+        status = 'waiting';
+      } else if (event.type === 'confirm') {
+        if (status !== 'invited' || !tickets.has(event.ticket)) fail('候补确认没有对应票据');
+        status = 'confirmed';
+      } else {
+        status = waitStatus[event.type];
+      }
+    }
+    if (entry.status === 'confirmed' && entry.ticketId !== entry.events.at(-1).ticket) {
+      fail('候补确认票面不符');
+    }
+    if (['waiting', 'invited'].includes(entry.status)) {
+      const day = entry.student + '/' + entry.day;
+      if (studentDay.has(day)) fail('同一日存在多条候补');
+      studentDay.add(day);
+      const ticket = state.tickets.find(item => item.student === entry.student && item.day === entry.day &&
+        ['booked', 'displaced'].includes(item.status));
+      if (ticket) fail('候补与有效预约同日并存');
+    }
+    if (entry.status === 'invited') {
+      const key = [entry.room, entry.day, entry.start].join('/');
+      const count = (held.get(key) ?? 0) + 1;
+      const occupied = state.tickets.filter(item => item.status === 'booked' &&
+        item.room === entry.room && item.day === entry.day && item.start === entry.start).length;
+      if (occupied + count > roomOf(entry.room).machines) fail('候补邀请超出容量');
+      held.set(key, count);
     }
   }
 }

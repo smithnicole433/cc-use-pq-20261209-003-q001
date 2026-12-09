@@ -4,7 +4,6 @@ export async function mount(context) {
   const { panel, api, args, active } = context;
   const { room, day, start } = args;
   const results = el('div', { 'aria-live': 'polite' });
-  const token = crypto.randomUUID();
   const availability = await api.slots();
   if (!active()) return;
   const place = availability.rooms.find(place => place.id === room);
@@ -15,7 +14,7 @@ export async function mount(context) {
 
   async function reserve() {
     try {
-      const result = await api.book({ room, day, start }, token);
+      const result = await api.book({ room, day, start });
       if (!active()) return;
       context.changed();
       confirm.remove();
